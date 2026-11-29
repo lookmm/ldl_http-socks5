@@ -18,6 +18,11 @@ val localProps = Properties().apply {
 }
 val fixedStorePath: String = localProps.getProperty("ldl.storeFile").orEmpty()
 val hasFixedKey: Boolean = fixedStorePath.isNotBlank() && file(fixedStorePath).isFile
+// 发布保险阀：local.properties 写 ldl.requireFixedKey=true 时，缺密钥直接中断构建，
+// 避免误发签名不一致的包导致老用户无法覆盖升级。
+if (localProps.getProperty("ldl.requireFixedKey").orEmpty().toBoolean() && !hasFixedKey) {
+    error("[signing] ldl.requireFixedKey=true 但未找到固定签名密钥：$fixedStorePath")
+}
 
 android {
     namespace = "io.github.lookmm.ldlproxy"
