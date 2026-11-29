@@ -198,6 +198,21 @@ app/src/main/
 - **Apache-2.0 组件**：AndroidX、CameraX、zxing 等按其要求保留版权与许可声明，详见 `THIRD_PARTY_NOTICES.md`。
 - **规则集数据**：内置 `geosite-cn` / `geoip-cn` / ads 规则集源自 GPL-3.0 仓库，随本项目以 GPL-3.0 一并分发。
 
+## 签名与发布
+
+自 `v0.5.19` 起，构建不再依赖本机 `~/.android/debug.keystore`，改为读取 `local.properties` 中的固定 release 密钥：
+
+```properties
+ldl.storeFile=/path/to/ldl-release.keystore
+ldl.storePassword=******
+ldl.keyAlias=androiddebugkey
+ldl.keyPassword=******
+```
+
+- 证书与 `v0.5.15` ~ `v0.5.18` 的 debug 签名同源（SHA-256 `5DD4:9849:...:7E55:1C56`），已安装用户可继续覆盖升级；
+- 密钥文件与口令不入库（`local.properties` 已在 `.gitignore` 中），发布机需要单独保管；
+- 若 `local.properties` 缺少上述键，构建回退 Gradle 默认 debug 签名，日志会打印 `[signing] 未找到固定签名密钥` 提示。
+
 ## License
 
 [GPL-3.0](LICENSE) © 2026 lookmm

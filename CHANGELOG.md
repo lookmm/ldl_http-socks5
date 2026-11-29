@@ -2,6 +2,16 @@
 
 本项目版本号与更新通道元数据以仓库根目录 `version.json` 为准，APK 附件见 [Releases](https://github.com/lookmm/ldl_http-socks5/releases)。
 
+## v0.5.19 — 2026-11-29
+
+### 改进
+
+| 项 | 说明 |
+| --- | --- |
+| 安装包缓存复用 | 下载完成且校验通过的 APK 按版本号缓存在 `cacheDir/updates/`，首次安装被「未知来源」权限拦下后，授权返回再点安装直接复用缓存，不再重下 27MB |
+| 下载源优先级 | GitHub 原生地址置首，直连失败立刻换成同一源的代理通道（逐源交替，不再等全部直连跑完），ghfast / gh-proxy 反代降为兜底，省去约两分钟无效等待 |
+| 构建签名固定 | 独立的 release keystore（证书与历史 debug 签名同源，SHA-256 `5DD4:9849:...:7E55:1C56`）经 `local.properties` 注入 `signingConfigs`，debug / release 共用，杜绝换机或重装系统后签名漂移导致老用户无法覆盖升级 |
+
 ## v0.5.18 — 2026-11-29
 
 ### 修复
