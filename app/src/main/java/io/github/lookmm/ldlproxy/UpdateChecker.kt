@@ -17,12 +17,15 @@ import java.security.MessageDigest
  * 版本更新：GitHub 仓库的 version.json 作为唯一元数据源，APK 走 Release 附件。
  *
  * 下载通道与规则集更新完全复用一套逻辑（RulePrefs.updateChannel + ProxyDownloader）：
- *   自动 —— 先直连各镜像，全灭再用代理兜底
+ *   自动 —— 每个源先直连、失败立刻换同一源的代理通道（直连/代理交替），减少反代停滞的无效等待
  *   直连 —— 只直连
  *   代理 —— 先用当前节点代理，全灭降级直连
  *
- * 元数据源五个：jsdelivr(fastly/cdn) 在国内通常最快，raw 与两个 GitHub 反代(ghfast/gh-proxy)兜底。
- * 拿到后比较 versionCode，大于本机才提示。
+ * 源顺序：GitHub 原生地址优先（直连或代理一次到位），ghfast/gh-proxy 反代兜底。
+ * 实测两个反代对 27MB 大文件常停滞数十秒，放在首位会白等两分钟，故降级为兜底。
+ *
+ * 已下载且校验通过的安装包会缓存复用：首次安装常因「未知来源」未授权失败，
+ * 用户授权后再次点击安装直接复用缓存，不再重复下载。
  */
 object UpdateChecker {
     private const val TAG = "UpdateChecker"
@@ -31,23 +34,26 @@ object UpdateChecker {
     private const val RAW_META = "https://raw.githubusercontent.com/$REPO/main/version.json"
 
     /**
-     * 元数据源顺序：GitHub 反代与 raw 在前，jsdelivr 降为兜底。
-     * jsdelivr 对 gh 分支文件是快照缓存，实测长期滞留旧版本（曾落后 3 个版本），
-     * 放在首位会让客户端读到旧 versionCode 而误判"已是最新"。
+     * 元数据源顺序：GitHub raw 直连优先，反代后置，jsdelivr 兜底。
+     * - jsdelivr 对 gh 分支文件是快照缓存，实测长期滞留旧版本，只能兜底；
+     * - ghfast / gh-proxy 对小文件还行，但大文件常停滞，故不作为首选。
      */
     private val META_URLS = listOf(
+        RAW_META,
         "https://ghfast.top/$RAW_META",
         "https://gh-proxy.com/$RAW_META",
-        RAW_META,
         "https://fastly.jsdelivr.net/gh/$REPO@main/version.json",
         "https://cdn.jsdelivr.net/gh/$REPO@main/version.json",
     )
 
-    /** Release 附件同样给反代镜像：国内直连 objects.githubusercontent.com 常失败。 */
+    /**
+     * APK 源顺序：GitHub 原生地址优先（可直连也可走代理，取决于通道设置），
+     * ghfast/gh-proxy 反代放最后兜底——实测二者对 27MB 包停滞严重。
+     */
     private fun apkMirrors(url: String): List<String> = listOf(
+        url,
         "https://ghfast.top/$url",
         "https://gh-proxy.com/$url",
-        url,
     )
 
     private const val CONNECT_TIMEOUT = 4
@@ -84,7 +90,7 @@ object UpdateChecker {
     fun channelLabel(channel: String): String = when (channel) {
         "proxy" -> "代理"
         "direct" -> "直连"
-        else -> "自动（直连优先，代理兜底）"
+        else -> "自动（直连优先，失败即时切代理）"
     }
 
     /** 检查最新版本。全部源失败时抛异常，异常信息可直接展示。 */
@@ -138,12 +144,22 @@ object UpdateChecker {
 
     /** 下载 APK 并校验 MD5，返回就绪文件。必须在后台线程调用。 */
     fun download(context: Context, info: Info, onProgress: ((Long, Long) -> Unit)? = null): File {
-        val dst = apkFile(context)
+        val dst = apkFile(context, info.versionCode)
         val channel = RulePrefs.updateChannel(context)
         val node = NodeConfig.load(context)
         cancelRequested = false
+        reusedCache = false
         var lastErr = "下载失败"
         val total = if (info.size > 0) info.size else -1L
+
+        // 已有校验通过的完整包（典型场景：上次装到一半被「未知来源」权限拦下），直接复用
+        cachedApk(context, info)?.let {
+            reusedCache = true
+            onProgress?.invoke(it.length(), it.length())
+            Log.i(TAG, "复用已下载安装包 ${it.length()}B，跳过下载")
+            return it
+        }
+        pruneOldApks(context, dst)
         for ((url, viaProxy) in attempts(apkMirrors(info.url), channel, node)) {
             if (cancelRequested) throw IllegalStateException("已取消")
             try {
@@ -195,18 +211,64 @@ object UpdateChecker {
         context.startActivity(i)
     }
 
-    fun apkFile(context: Context): File =
-        File(File(context.cacheDir, "updates").apply { mkdirs() }, "update.apk")
+    /** 本次下载是否直接复用了本地已有安装包（UI 据此区分文案）。 */
+    @Volatile
+    var reusedCache: Boolean = false
+        private set
+
+    /** 缓存包按版本号命名，避免旧版本残留被误复用。 */
+    fun apkFile(context: Context, versionCode: Int): File =
+        File(File(context.cacheDir, "updates").apply { mkdirs() }, "update-$versionCode.apk")
+
+    /**
+     * 复用已完整下载的安装包：存在、大小与 MD5 都与远端元数据一致才复用。
+     * 首次安装常因「未知来源」未授权而失败，用户授权后再次点击安装应当直接用缓存续装，
+     * 而不是再下一次 27MB。校验不通过则删掉脏文件，走正常下载。
+     */
+    fun cachedApk(context: Context, info: Info, verifyMd5: Boolean = true): File? {
+        val f = apkFile(context, info.versionCode)
+        if (!f.isFile || f.length() < MIN_APK) return null
+        if (info.size > 0 && f.length() != info.size) {
+            runCatching { f.delete() }
+            return null
+        }
+        if (verifyMd5 && info.md5.isNotBlank() && !md5(f).equals(info.md5, true)) {
+            runCatching { f.delete() }
+            return null
+        }
+        return f
+    }
+
+    /** 只保留当前版本的缓存包，其余清掉，避免 cache 目录越滚越大。 */
+    private fun pruneOldApks(context: Context, keep: File) {
+        File(context.cacheDir, "updates").listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("update-") && f.absolutePath != keep.absolutePath) {
+                runCatching { f.delete() }
+            }
+        }
+    }
 
     // ---------------- 内部 ----------------
 
-    /** 与 RuleSetUpdater.plan 同构的通道排序：proxy 优先 / 直连优先，另一侧兜底。 */
+    /**
+     * 通道排序：与 RuleSetUpdater.plan 同构，但「自动」改为逐源交替（同一源先直连、失败立刻走代理）。
+     * 旧逻辑是「所有源直连完，再所有源代理」，遇到反代停滞会让用户白等近两分钟；
+     * 现在 GitHub 原生地址直连一失败就能马上用代理打通。
+     */
     private fun attempts(urls: List<String>, channel: String, node: NodeConfig): List<Pair<String, Boolean>> {
         val canProxy = node.isConfigured()
         val out = ArrayList<Pair<String, Boolean>>(urls.size * 2)
-        if (channel == "proxy" && canProxy) urls.forEach { out.add(it to true) }
-        urls.forEach { out.add(it to false) }
-        if (channel != "direct" && canProxy) urls.forEach { out.add(it to true) }
+        when {
+            channel == "proxy" && canProxy -> {
+                urls.forEach { out.add(it to true) }
+                urls.forEach { out.add(it to false) }
+            }
+            channel == "direct" || !canProxy -> urls.forEach { out.add(it to false) }
+            else -> urls.forEach { url ->
+                out.add(url to false)
+                out.add(url to true)
+            }
+        }
         return out
     }
 

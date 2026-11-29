@@ -1,8 +1,23 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+/**
+ * 固定签名密钥：从 local.properties 读取（该文件已在 .gitignore 中，不入库）。
+ * 密钥文件 /vol2/1000/build/keys/ldl-release.keystore 的证书与历史 debug 签名同源，
+ * SHA-256 = 5DD4:9849:...:7E55:1C56，保证已安装用户可继续覆盖升级。
+ * 找不到密钥时回退 Gradle 默认 debug 签名，不阻断本地构建。
+ */
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val fixedStorePath: String = localProps.getProperty("ldl.storeFile").orEmpty()
+val hasFixedKey: Boolean = fixedStorePath.isNotBlank() && file(fixedStorePath).isFile
 
 android {
     namespace = "io.github.lookmm.ldlproxy"
@@ -12,10 +27,32 @@ android {
         applicationId = "io.github.lookmm.ldlproxy"
         minSdk = 24
         targetSdk = 34
-        versionCode = 22
-        versionName = "0.5.18"
+        versionCode = 23
+        versionName = "0.5.19"
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    signingConfigs {
+        create("fixed") {
+            if (hasFixedKey) {
+                storeFile = file(fixedStorePath)
+                storePassword = localProps.getProperty("ldl.storePassword")
+                keyAlias = localProps.getProperty("ldl.keyAlias")
+                keyPassword = localProps.getProperty("ldl.keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        // debug 与 release 统一走固定密钥，产物签名一致
+        getByName("debug") {
+            if (hasFixedKey) signingConfig = signingConfigs.getByName("fixed")
+        }
+        getByName("release") {
+            isMinifyEnabled = false
+            if (hasFixedKey) signingConfig = signingConfigs.getByName("fixed")
         }
     }
 
@@ -36,6 +73,14 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    if (hasFixedKey) {
+        logger.lifecycle("[signing] 已启用固定签名密钥: " + fixedStorePath)
+    } else {
+        logger.warn("[signing] 未找到固定签名密钥，回退默认 debug 签名，发布前请检查 local.properties")
     }
 }
 

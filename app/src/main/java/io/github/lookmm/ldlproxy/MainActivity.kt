@@ -473,7 +473,14 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
                         Card(
                             modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
                                 .clickable {
-                                    if (nv != null && !updateBusy) {
+                                    // 已完整下载且大小吻合的包直接复用（上次多半卡在「未知来源」未授权）
+                                    val cached = if (nv != null && !updateBusy)
+                                        UpdateChecker.cachedApk(context, nv, verifyMd5 = false) else null
+                                    if (nv != null && !updateBusy && cached != null) {
+                                        updateStatus = "已复用本地安装包（" + cached.length() / 1024 / 1024 + "MB），正在调起安装"
+                                        runCatching { UpdateChecker.install(context, cached) }
+                                            .onFailure { updateStatus = "无法调起安装：" + (it.message ?: "") }
+                                    } else if (nv != null && !updateBusy) {
                                         updateBusy = true
                                         updateStatus = "正在下载 " + nv.label() + " …"
                                         dlDone = 0L
@@ -1183,6 +1190,12 @@ private fun UpdateSection() {
                             if (downloading) {
                                 UpdateChecker.cancelDownload()
                                 status = "正在取消…"
+                            } else if (UpdateChecker.cachedApk(context, i, verifyMd5 = false) != null) {
+                            // 上次已下完整、只是安装被权限拦下：直接拿缓存包续装
+                            val cached = UpdateChecker.cachedApk(context, i, verifyMd5 = false)!!
+                            status = "已复用本地安装包（" + cached.length() / 1024 / 1024 + "MB），正在调起安装"
+                            runCatching { UpdateChecker.install(context, cached) }
+                                .onFailure { status = "无法调起安装：" + (it.message ?: "") }
                             } else {
                             downloading = true
                             status = "正在下载 " + i.label() + " …"
