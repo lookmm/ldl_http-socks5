@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONObject
@@ -29,13 +30,17 @@ object UpdateChecker {
 
     private const val RAW_META = "https://raw.githubusercontent.com/$REPO/main/version.json"
 
-    /** 与 RuleSetUpdater.mirrors 同一套镜像梯度：jsdelivr 最快，GitHub 反代兜底。 */
+    /**
+     * 元数据源顺序：GitHub 反代与 raw 在前，jsdelivr 降为兜底。
+     * jsdelivr 对 gh 分支文件是快照缓存，实测长期滞留旧版本（曾落后 3 个版本），
+     * 放在首位会让客户端读到旧 versionCode 而误判"已是最新"。
+     */
     private val META_URLS = listOf(
-        "https://fastly.jsdelivr.net/gh/$REPO@main/version.json",
-        "https://cdn.jsdelivr.net/gh/$REPO@main/version.json",
-        RAW_META,
         "https://ghfast.top/$RAW_META",
         "https://gh-proxy.com/$RAW_META",
+        RAW_META,
+        "https://fastly.jsdelivr.net/gh/$REPO@main/version.json",
+        "https://cdn.jsdelivr.net/gh/$REPO@main/version.json",
     )
 
     /** Release 附件同样给反代镜像：国内直连 objects.githubusercontent.com 常失败。 */
@@ -48,6 +53,10 @@ object UpdateChecker {
     private const val CONNECT_TIMEOUT = 4
     private const val READ_TIMEOUT = 8
     private const val APK_READ_TIMEOUT = 30
+    /** 15s 无新增字节即判该源停滞，立刻换源，避免慢速滴流把界面焊死 */
+    private const val STALL_MS = 15_000L
+    /** 单源下载上限 5 分钟 */
+    private const val APK_BUDGET_MS = 300_000L
     /** 检查总预算：源再多也不拖过 20s，超时直接判失败让用户重试 */
     private const val CHECK_BUDGET_MS = 20_000L
     private const val MIN_APK = 100_000L
@@ -82,6 +91,9 @@ object UpdateChecker {
     fun check(context: Context): Info {
         val channel = RulePrefs.updateChannel(context)
         val node = NodeConfig.load(context)
+        val localCode = currentCode(context)
+        var best: Info? = null
+        var okCount = 0
         var lastErr = "无可用源"
         val deadline = System.currentTimeMillis() + CHECK_BUDGET_MS
         for ((url, viaProxy) in attempts(META_URLS, channel, node)) {
@@ -91,50 +103,90 @@ object UpdateChecker {
             }
             try {
                 val text = if (viaProxy) ProxyDownloader.fetchText(url, node) else directText(url)
-                parse(text)?.let { return it }
-                lastErr = "元数据格式不对"
+                val info = parse(text)
+                if (info == null) {
+                    lastErr = "元数据格式不对"
+                } else {
+                    okCount++
+                    if (best == null || info.versionCode > best.versionCode) best = info
+                    // 已确认存在比本机更高的版本，其余源不可能更高，直接收工
+                    if (best.versionCode > localCode) {
+                        Log.i(TAG, "发现新版本 " + best.label() + "（来源 " + url + "，本机 " + localCode + "）")
+                        return best
+                    }
+                    Log.i(TAG, "源 " + url + " 返回 " + info.label() + "，不高于本机 " + localCode + "，继续查找")
+                }
             } catch (t: Throwable) {
                 lastErr = t.message ?: t.javaClass.simpleName
                 Log.w(TAG, "元数据源不可用 $url(proxy=$viaProxy): $lastErr")
             }
         }
-        throw IllegalStateException(lastErr)
+        best?.let { return it }
+        throw IllegalStateException(if (okCount == 0) lastErr else "源返回版本异常")
+    }
+
+    /** 当前下载连接，取消时直接断开，让阻塞的 read 立刻返回。 */
+    @Volatile private var activeConn: HttpURLConnection? = null
+    @Volatile private var cancelRequested = false
+
+    /** UI 侧取消：置标志 + 立即断开活动连接，不依赖协程取消。 */
+    fun cancelDownload() {
+        cancelRequested = true
+        runCatching { activeConn?.disconnect() }
+        ProxyDownloader.cancel()
     }
 
     /** 下载 APK 并校验 MD5，返回就绪文件。必须在后台线程调用。 */
-    fun download(context: Context, info: Info): File {
+    fun download(context: Context, info: Info, onProgress: ((Long, Long) -> Unit)? = null): File {
         val dst = apkFile(context)
         val channel = RulePrefs.updateChannel(context)
         val node = NodeConfig.load(context)
+        cancelRequested = false
         var lastErr = "下载失败"
+        val total = if (info.size > 0) info.size else -1L
         for ((url, viaProxy) in attempts(apkMirrors(info.url), channel, node)) {
+            if (cancelRequested) throw IllegalStateException("已取消")
             try {
                 dst.delete()
+                onProgress?.invoke(0L, total)
                 if (viaProxy) {
-                    ProxyDownloader.fetchToFile(url, node, dst, MIN_APK, false)
+                    ProxyDownloader.fetchToFile(url, node, dst, MIN_APK, false, onProgress, total) { cancelRequested }
                 } else {
-                    directToFile(url, dst)
+                    directToFile(url, dst, total, onProgress)
                 }
-                if (!dst.exists() || dst.length() < MIN_APK) {
-                    throw IllegalStateException("文件异常(${if (dst.exists()) dst.length() else 0}B)")
+                val len = if (dst.exists()) dst.length() else 0L
+                if (len < MIN_APK) throw IllegalStateException("文件异常(${len}B)")
+                if (info.size > 0 && len != info.size) {
+                    dst.delete()
+                    throw IllegalStateException("大小不符(${len}/${info.size}B)")
                 }
                 if (info.md5.isNotBlank() && !md5(dst).equals(info.md5, true)) {
                     dst.delete()
                     throw IllegalStateException("MD5 校验失败")
                 }
-                Log.i(TAG, "下载完成 ${dst.length()}B via=${if (viaProxy) "proxy" else "direct"}")
+                Log.i(TAG, "下载完成 ${len}B via=${if (viaProxy) "proxy" else "direct"}")
                 return dst
             } catch (t: Throwable) {
                 lastErr = t.message ?: t.javaClass.simpleName
                 Log.w(TAG, "下载失败 $url(proxy=$viaProxy): $lastErr")
                 dst.delete()
+                if (cancelRequested) throw IllegalStateException("已取消")
             }
         }
         throw IllegalStateException(lastErr)
     }
 
-    /** 调起系统安装器。 */
+    /** 调起系统安装器。缺「安装未知应用」授权时先跳系统开关页并给出可读提示。 */
     fun install(context: Context, apk: File) {
+        if (!apk.exists() || apk.length() <= 0L) throw IllegalStateException("安装包不存在，请重新下载")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val go = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName))
+            go.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(go) }
+            throw IllegalStateException("请先允许「老戴理」安装未知应用，然后回到本页再点安装")
+        }
         val uri: Uri = FileProvider.getUriForFile(context, context.packageName + ".updatefile", apk)
         val i = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -169,17 +221,57 @@ object UpdateChecker {
         }
     }
 
-    private fun directToFile(url: String, dst: File) {
+    private fun directToFile(url: String, dst: File, total: Long, onProgress: ((Long, Long) -> Unit)?) {
         val c = open(url, APK_READ_TIMEOUT)
+        activeConn = c
         try {
             val code = c.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            val declared = c.contentLengthLong
+            if (total > 0 && declared > 0 && declared != total) {
+                throw IllegalStateException("源大小异常(${declared}B)")
+            }
+            val expect = if (declared > 0) declared else total
+            dst.parentFile?.mkdirs()
             c.inputStream.use { ins ->
-                dst.outputStream().use { outs -> ins.copyTo(outs, 64 * 1024) }
+                dst.outputStream().use { outs -> copyStream(ins, outs, expect, onProgress) }
             }
         } finally {
+            activeConn = null
             c.disconnect()
         }
+    }
+
+    /** 分块拷贝：进度回调 + 15s 停滞检测 + 单源总时长上限 + 取消检查。 */
+    private fun copyStream(ins: java.io.InputStream, outs: java.io.OutputStream, total: Long, onProgress: ((Long, Long) -> Unit)?) {
+        val buf = ByteArray(64 * 1024)
+        var done = 0L
+        var lastBump = System.currentTimeMillis()
+        var lastReport = 0L
+        val start = lastBump
+        while (true) {
+            if (cancelRequested) throw IllegalStateException("已取消")
+            val n = try {
+                ins.read(buf)
+            } catch (e: java.net.SocketTimeoutException) {
+                throw IllegalStateException("下载停滞（${done / 1024}KB 后超时）")
+            }
+            if (n < 0) break
+            if (n > 0) {
+                outs.write(buf, 0, n)
+                done += n
+                lastBump = System.currentTimeMillis()
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastBump > STALL_MS) throw IllegalStateException("下载停滞（${done / 1024}KB 后无数据）")
+            if (now - start > APK_BUDGET_MS) throw IllegalStateException("下载超时（${done / 1024}KB）")
+            if (onProgress != null && now - lastReport > 200) {
+                lastReport = now
+                onProgress(done, total)
+            }
+        }
+        outs.flush()
+        onProgress?.invoke(done, total)
     }
 
     private fun open(url: String, readSec: Int = READ_TIMEOUT): HttpURLConnection =

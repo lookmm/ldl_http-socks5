@@ -1,10 +1,10 @@
 {
-  "versionCode": 19,
-  "versionName": "0.5.15",
-  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.15/LDLProxy-0.5.15-debug.apk",
-  "md5": "5cd0384a44d27892f1d05fe37895cb85",
-  "size": 28756141,
-  "notes": "0.5.15 更新内容\n- 顶部提示改为 8 秒自动消退，不再在连接/节点/规则三页常驻\n- 规则集四项更新完成后，立即清除「需先下载域名库」的残留提示\n",
-  "minSdk": 26,
-  "publishedAt": "2026-11-21T04:35:00Z"
+  "versionCode": 22,
+  "versionName": "0.5.18",
+  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.18/LDLProxy-0.5.18-debug.apk",
+  "md5": "d64a04123334837d8c1d369a08c1d334",
+  "size": 28757449,
+  "notes": "0.5.18 更新内容\n- 修复点击更新后无法调起系统安装器：补齐安装权限与文件共享配置\n- 未授予「安装未知应用」时自动跳转系统设置引导授权\n- 元数据源顺序调整，raw 与 GitHub 反代优先，规避 jsdelivr 缓存导致的版本误判\n- 下载支持进度显示与取消，慢速源自动切换",
+  "minSdk": 24,
+  "publishedAt": "2026-11-29T10:40:00Z"
 }

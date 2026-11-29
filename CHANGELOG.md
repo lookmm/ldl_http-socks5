@@ -2,6 +2,17 @@
 
 本项目版本号与更新通道元数据以仓库根目录 `version.json` 为准，APK 附件见 [Releases](https://github.com/lookmm/ldl_http-socks5/releases)。
 
+## v0.5.18 — 2026-11-29
+
+### 修复
+
+| 项 | 说明 |
+| --- | --- |
+| 无法调起安装器 | 补齐 REQUEST_INSTALL_PACKAGES 权限与 FileProvider 配置（authority `io.github.lookmm.ldlproxy.updatefile`），点击更新可正常拉起系统安装页 |
+| 未知来源授权 | 未授予「安装未知应用」权限时自动跳转系统设置页引导 |
+| 版本元数据源顺序 | raw 与 GitHub 反代优先、jsdelivr 降为兜底，避免快照缓存导致误判已是最新 |
+| 下载体验 | 支持进度回调与取消操作，源停滞 15 秒自动切换 |
+
 ## v0.5.15 — 2026-11-21
 
 ### 修复
