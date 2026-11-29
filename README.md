@@ -212,6 +212,10 @@ ldl.keyPassword=******
 - 证书与 `v0.5.15` ~ `v0.5.18` 的 debug 签名同源（SHA-256 `5DD4:9849:...:7E55:1C56`），已安装用户可继续覆盖升级；
 - 密钥文件与口令不入库（`local.properties` 已在 `.gitignore` 中），发布机需要单独保管；
 - 若 `local.properties` 缺少上述键，构建回退 Gradle 默认 debug 签名，日志会打印 `[signing] 未找到固定签名密钥` 提示。
+- **密钥备份**：`ldl-release.keystore` 与口令存于发布机 `keys/` 与 `/vol2/1000/HDD2.64T/keys_backup/`，另需保留一份离线副本（NAS 单点故障即全部丢失）；
+- **恢复步骤**：把 keystore 放到任意路径 → 在 `local.properties` 补齐上面四项 → `./gradlew assembleDebug`，构建日志出现 `[signing] 已启用固定签名密钥` 即为生效；
+- **丢失后果**：签名一旦漂移，已安装用户无法覆盖升级，只能卸载重装（本地配置与规则会丢）；
+- 发布前可将 `ldl.requireFixedKey=true` 写入 `local.properties`，缺密钥时构建直接失败，避免误发签名不一致的包。
 
 ## License
 
