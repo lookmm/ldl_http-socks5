@@ -11,7 +11,7 @@ object IgnoreList {
     private const val PREF = "ldl_proxy"
     private const val KEY = "ignore_cidrs"
 
-    /** 默认忽略：两个爱快内网段（192.168.58.0/24、8.8.6.0/24）+ 通用私有段 */
+    /** 默认忽略：两个爱快内网段（192.168.58.0/24、8.8.6.0/24）+ 通用私有段 + IPv6 本地段 */
     val DEFAULTS = listOf(
         "192.168.58.0/24",
         "8.8.6.0/24",
@@ -19,7 +19,9 @@ object IgnoreList {
         "10.0.0.0/8",
         "172.16.0.0/12",
         "169.254.0.0/16",
-        "100.64.0.0/10"
+        "100.64.0.0/10",
+        "fc00::/7",
+        "fe80::/10"
     )
 
     fun load(context: Context): List<String> {
@@ -54,12 +56,21 @@ object IgnoreList {
         save(context, DEFAULTS)
     }
 
-    /** 接受 a.b.c.d/n 或裸 IP（自动补 /32），容忍空格 */
+    private val V6_CHARS = Regex("^[0-9a-fA-F:.]+$")
+
+    /** 接受 a.b.c.d/n、裸 IPv4（自动补 /32）、IPv6 网段（自动补 /128），容忍空格 */
     private fun normalize(input: String): String? {
         val text = input.trim().replace(" ", "")
+        if (text.isEmpty()) return null
         val parts = text.split("/")
         if (parts.size > 2) return null
         val ip = parts[0]
+        if (ip.contains(':')) {
+            if (!V6_CHARS.matches(ip) || ip.count { it == ':' } < 2) return null
+            val prefix = if (parts.size == 2) (parts[1].toIntOrNull() ?: return null) else 128
+            if (prefix !in 0..128) return null
+            return "$ip/$prefix"
+        }
         val prefix = if (parts.size == 2) (parts[1].toIntOrNull() ?: return null) else 32
         if (prefix !in 0..32) return null
         val octets = ip.split(".")
