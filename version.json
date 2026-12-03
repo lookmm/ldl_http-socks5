@@ -1,10 +1,10 @@
 {
-  "versionCode": 23,
-  "versionName": "0.5.19",
-  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.19/LDLProxy-0.5.19-debug.apk",
-  "md5": "255421ca05281776a47c729f892480e2",
-  "size": 28759845,
-  "notes": "0.5.19 更新内容\n- 已下载安装包可复用：首次安装被「未知来源」权限拦下后，返回再点安装不再重复下载 27MB\n- 下载源优先级调整：GitHub 原生地址优先，直连失败即刻切代理，反代降为兜底，省去约两分钟无效等待\n- 构建签名固定为独立 release keystore，避免换机或重装系统后签名漂移导致老用户无法升级",
+  "versionCode": 24,
+  "versionName": "0.5.20",
+  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.20/LDLProxy-0.5.20-debug.apk",
+  "md5": "4f11f436cf89608734cd3bd36a7970bd",
+  "size": 28764553,
+  "notes": "0.5.20 更新内容\n- 修复底层只有 IPv4 出口时仍向系统声明 IPv6 地址与默认路由造成的 IPv6 黑洞，微信内打开公众号文章不再超时\n- DNS 解析策略随底层能力自适应：双栈用 prefer_ipv4（只排序不丢弃 AAAA），单栈用 ipv4_only\n- 切换网络后重新探测 IP 能力，档位变化自动重建内核；底层接口识别排除 VPN 自身\n- 忽略列表支持 IPv6 本地网段（fc00::/7、fe80::/10）",
   "minSdk": 24,
-  "publishedAt": "2026-11-29T13:00:00Z"
+  "publishedAt": "2026-12-03T17:35:00Z"
 }

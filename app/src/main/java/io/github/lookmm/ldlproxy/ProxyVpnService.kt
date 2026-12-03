@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import android.content.pm.ServiceInfo
 import android.net.VpnService
@@ -87,6 +88,9 @@ class ProxyVpnService : VpnService() {
     }
     private var tun: ParcelFileDescriptor? = null
     private var coreStarted = false
+
+    /** 底层网络 IP 能力（启动与切网时探测），决定 TUN 是否向系统声明 IPv6 默认路由。 */
+    @Volatile private var ipCap: IpCapability.Cap = IpCapability.IPV4_ONLY
     private var defaultInterfaceListener: InterfaceUpdateListener? = null
     private var ifaceCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var myInterfaceName: String? = null
@@ -183,6 +187,10 @@ class ProxyVpnService : VpnService() {
         nodeName = nodeConfig.name
         lastError = null
         try {
+            // 先探测底层 IP 能力：TUN 地址与 DNS 策略都要按能力生成，
+            // 能力不确定时一律降级为 IPv4 单栈，宁可少一条通路也不造黑洞。
+            val cap = IpCapability.detect(this@ProxyVpnService, force = true)
+            ipCap = cap
             val srv = CommandServer(Handler(), PlatformImpl(this))
             srv.start()
             val override = OverrideOptions()
@@ -194,7 +202,8 @@ class ProxyVpnService : VpnService() {
                     ruleSetDir,
                     RulePrefs.adsBlock(this@ProxyVpnService),
                     malwareBlock = RulePrefs.malwareBlock(this@ProxyVpnService),
-                    ignoreDomains = IgnoreList.loadDomains(this@ProxyVpnService)
+                    ignoreDomains = IgnoreList.loadDomains(this@ProxyVpnService),
+                    cap = cap
                 ),
                 override,
             )
@@ -274,6 +283,8 @@ class ProxyVpnService : VpnService() {
                 }
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                     pushDefaultInterface()
+                    // 切网可能让 IPv6 能力发生增减，TUN 地址/路由只能在建立时决定，需按需重建
+                    refreshIpCapability()
                 }
                 override fun onLost(network: Network) {
                     pushDefaultInterface()
@@ -307,7 +318,11 @@ class ProxyVpnService : VpnService() {
             val network = cm.activeNetwork ?: return@runCatching
             val lp = cm.getLinkProperties(network) ?: return@runCatching
             val name = lp.interfaceName ?: return@runCatching
-            if (name == myInterfaceName || name.startsWith("tun")) {
+            // 只在底层物理网络上推默认接口：TUN 的接口名不一定是 tun*，
+            // 用 TRANSPORT_VPN 兜底识别，避免把自身 VPN 当成底层出口
+            val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+            val isVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            if (name == myInterfaceName || name.startsWith("tun") || isVpn) {
                 Log.w(TAG, "跳过 TUN 接口作为默认接口: " + name)
                 return@runCatching
             }
@@ -323,6 +338,22 @@ class ProxyVpnService : VpnService() {
             Log.i(TAG, "默认接口 " + name + " index=" + index + " mtu=" + mtu + " metered=" + expensive)
             listener.updateDefaultInterface(name, index, expensive, false)
         }.onFailure { Log.w(TAG, "推送默认接口失败", it) }
+    }
+
+    /**
+     * 切网后重测 IP 能力。TUN 的地址与默认路由只能在建立时决定，
+     * 能力档位（单栈 <-> 双栈）一旦变化必须重建内核才能生效，否则会出现
+     * "系统以为有 v6、实际出不去"的空窗期，正是微信内链打不开的成因。
+     */
+    private fun refreshIpCapability() {
+        val before = ipCap
+        val now = IpCapability.detect(this, force = true)
+        if (before.v6 == now.v6) return
+        ipCap = now
+        Log.i(TAG, "底层 IP 能力变化: ${before.label} -> ${now.label}")
+        if (!coreStarted) return
+        runCatching { reloadCore() }
+            .onFailure { Log.w(TAG, "IP 能力变化后重建内核失败", it) }
     }
 
     fun protectFd(fd: Int): Boolean = try {
@@ -354,9 +385,16 @@ class ProxyVpnService : VpnService() {
         // system 栈走内核转发，要求接口上真实存在配置声明的 IPv6 地址，
         // 否则内核启动会报 bind: cannot assign requested address（gvisor 用户态栈不依赖此项）
         val v6Count = runCatching { addAddresses(builder, options.inet6Address) }.getOrDefault(0)
-        if (v6Count > 0) {
+        // 只有探测确认底层 IPv6 出口可用，才向系统声明 IPv6 默认路由。
+        // 否则系统会把 AAAA 目标塞进 TUN，而代理侧没有 IPv6 出口，形成黑洞：
+        // 有 Happy Eyeballs 的客户端（Chrome）能回退到 IPv4，
+        // 走自有 HTTPDNS 的客户端（微信内置 WebView）会一直等到超时。
+        val cap = IpCapability.cachedOrNull() ?: IpCapability.detect(this)
+        if (v6Count > 0 && cap.v6) {
             runCatching { builder.addRoute("::", 0) }
                 .onFailure { Log.w(TAG, "IPv6 路由下发失败: ${it.message}") }
+        } else if (v6Count > 0) {
+            Log.i(TAG, "底层无可用 IPv6 出口（${cap.label}），不声明 IPv6 默认路由")
         }
         runCatching {
             val dns = options.dnsServerAddress

@@ -38,7 +38,8 @@ object ProxyConfig {
         ruleSetDir: String? = null,
         adsBlock: Boolean = false,
         malwareBlock: Boolean = false,
-        ignoreDomains: List<String> = emptyList()
+        ignoreDomains: List<String> = emptyList(),
+        cap: IpCapability.Cap = IpCapability.IPV4_ONLY
     ): String {
         val root = JSONObject()
         val hasRuleSet = !ruleSetDir.isNullOrBlank()
@@ -93,7 +94,9 @@ object ProxyConfig {
                 })
             })
             put("final", "dns-proxy")
-            put("strategy", "ipv4_only")
+            // 双栈：同时取 A/AAAA（prefer_ipv4 只是排序，不丢弃 v6）；单栈：只查 A，
+            // 从源头避免拿到不可达的 AAAA 再去建立注定黑洞的连接。
+            put("strategy", if (cap.v6) "prefer_ipv4" else "ipv4_only")
             put("independent_cache", true)
         })
 
@@ -102,7 +105,14 @@ object ProxyConfig {
             put(JSONObject().apply {
                 put("type", "tun")
                 put("tag", "tun-in")
-                put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+                put("address", if (cap.v6) {
+                    // 双栈：同时声明 v4/v6 地址，后续才可能下发 ::/0 路由
+                    JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126")
+                } else {
+                    // 单栈：只声明 v4 地址。地址是路由的前提，少一个地址就少一条
+                    // 把 AAAA 流量送进 TUN 的通路，系统会直接把 v6 目标判为不可达。
+                    JSONArray().put("172.19.0.1/30")
+                })
                 put("mtu", 1400)   // 与 VpnService.Builder 的 MTU 保持一致
                 put("auto_route", true)
                 put("strict_route", false)

@@ -32,8 +32,8 @@ android {
         applicationId = "io.github.lookmm.ldlproxy"
         minSdk = 24
         targetSdk = 34
-        versionCode = 23
-        versionName = "0.5.19"
+        versionCode = 24
+        versionName = "0.5.20"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
