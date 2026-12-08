@@ -53,12 +53,13 @@ object ProxyDownloader {
         total: Long = -1L,
         isCancelled: () -> Boolean = { false },
         headers: Map<String, String> = emptyMap(),
+        metaOut: MutableMap<String, String>? = null,
     ): String {
         var currentUrl = url
         var redirects = 0
         while (true) {
             if (isCancelled()) throw IllegalStateException("已取消")
-            val outcome = once(currentUrl, node, dst, onProgress, total, isCancelled, headers)
+            val outcome = once(currentUrl, node, dst, onProgress, total, isCancelled, headers, metaOut)
             if (outcome.redirect != null) {
                 if (redirects++ >= MAX_REDIRECT) throw IllegalStateException("重定向过多")
                 currentUrl = outcome.redirect!!
@@ -111,6 +112,7 @@ object ProxyDownloader {
         total: Long,
         isCancelled: () -> Boolean,
         headers: Map<String, String> = emptyMap(),
+        metaOut: MutableMap<String, String>? = null,
     ): Outcome {
         val u = java.net.URL(url)
         val https = u.protocol.equals("https", true)
@@ -167,6 +169,11 @@ object ProxyDownloader {
             val din = BufferedInputStream(socket.getInputStream())
             val respHead = readHead(din)
             val status = statusOf(respHead) ?: throw IllegalStateException("响应异常")
+            // 记录条件请求所需的校验头，供上层下次发 If-None-Match / If-Modified-Since
+            if (metaOut != null) {
+                headerOf(respHead, "etag")?.trim()?.takeIf { it.isNotEmpty() }?.let { metaOut["etag"] = it }
+                headerOf(respHead, "last-modified")?.trim()?.takeIf { it.isNotEmpty() }?.let { metaOut["last-modified"] = it }
+            }
             if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                 val loc = headerOf(respHead, "location") ?: throw IllegalStateException("重定向缺 Location")
                 return Outcome(loc)

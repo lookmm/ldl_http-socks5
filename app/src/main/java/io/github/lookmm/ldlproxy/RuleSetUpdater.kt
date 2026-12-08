@@ -238,8 +238,10 @@ object RuleSetUpdater {
             try {
                 tmp.delete()
                 val remote: RemoteMeta? = if (a.via == VIA_PROXY) {
-                    ProxyDownloader.fetchToFile(a.url, node, tmp, 200, checkSrs, headers = cond)
-                    null
+                    // 记录 304 判定所需的校验头，代理通道下次也能带上条件请求
+                    val hdrs = HashMap<String, String>(2)
+                    ProxyDownloader.fetchToFile(a.url, node, tmp, 200, checkSrs, headers = cond, metaOut = hdrs)
+                    RemoteMeta(hdrs["etag"], hdrs["last-modified"])
                 } else {
                     directTo(tmp, a.url, checkSrs, cond)
                 }
@@ -313,7 +315,7 @@ object RuleSetUpdater {
         return ha.contentEquals(hb)
     }
 
-    private class RemoteMeta(val etag: String, val lastModified: String)
+    private class RemoteMeta(val etag: String?, val lastModified: String?)
 
     private class LocalMeta(val etag: String, val lastModified: String)
 
