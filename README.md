@@ -100,7 +100,7 @@ gradle :app:assembleDebug
 
 ```
 app/src/main/
-├── java/com/lookmm/proxy/
+├── java/io/github/lookmm/ldlproxy/
 │   ├── MainActivity.kt       # 单页 Compose 界面（首页 / 节点 / 规则 / 设置）
 │   ├── ProxyVpnService.kt    # VpnService + sing-box 生命周期、通知栏流量
 │   ├── ProxyConfig.kt        # sing-box 配置生成（tun/http/dns/route/rule_set）
