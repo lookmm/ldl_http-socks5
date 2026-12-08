@@ -248,7 +248,7 @@ object RuleSetUpdater {
                 val ms = System.currentTimeMillis() - t0
                 val host = a.url.substringAfter("://").substringBefore('/').removePrefix("www.")
                 val tag = if (a.via == VIA_PROXY) " · 代理" else ""
-                if (reusable && sameContent(dst, tmp)) {
+                if (!force && reusable && sameContent(dst, tmp)) {
                     // 服务端不支持条件请求时走这里：内容一致就不覆盖，保留本地原文件
                     tmp.delete()
                     saveMeta(context, key, remote?.etag ?: local?.etag, remote?.lastModified ?: local?.lastModified)
@@ -261,8 +261,9 @@ object RuleSetUpdater {
                 }
                 saveMeta(context, key, remote?.etag ?: local?.etag, remote?.lastModified ?: local?.lastModified)
                 Log.i(TAG, "[$key] 成功 $a.url ${ms}ms")
+                val redl = if (force) " · 已重新下载" else ""
                 return ItemResult(
-                    key, label, true, "${kb(dst.length())} · ${ms}ms · $host$tag",
+                    key, label, true, "${kb(dst.length())} · ${ms}ms · $host$tag$redl",
                     dst.length(), ms, if (a.via == VIA_PROXY) "代理" else "直连"
                 )
             } catch (n: NotModifiedException) {
@@ -409,7 +410,7 @@ object RuleSetUpdater {
             val tmp = File(dst.parentFile, dst.name + ".tmp")
             tmp.writeText(lines.joinToString("\n"))
             val ms = System.currentTimeMillis() - start
-            if (dst.isFile && sameContent(dst, tmp)) {
+            if (!force && dst.isFile && sameContent(dst, tmp)) {
                 tmp.delete()
                 return ItemResult(
                     "malware", label, true,
@@ -421,7 +422,7 @@ object RuleSetUpdater {
             if (!tmp.renameTo(dst)) return ItemResult("malware", label, false, "失败：写入失败")
             return ItemResult(
                 "malware", label, true,
-                "${lines.size} 条 · ${kb(dst.length())} · ${ms}ms · ${okSources.get()} 个源",
+                "${lines.size} 条 · ${kb(dst.length())} · ${ms}ms · ${okSources.get()} 个源${if (force) " · 已重新下载" else ""}",
                 dst.length(), ms, if (okSources.get() > 0) "直连" else "—"
             )
         }
