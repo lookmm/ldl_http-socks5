@@ -4,17 +4,19 @@ import android.content.Context
 
 /**
  * 本地忽略列表：命中这些 CIDR 的流量一律直连，不进代理。
- * 默认值含用户两个爱快 LAN 段 + 标准私有地址段，用户可在主页增删。
+ * 只预制标准私有地址段与 IPv6 本地段，不再预制任何具体内网段，用户可在主页自行增删。
  */
 object IgnoreList {
 
     private const val PREF = "ldl_proxy"
     private const val KEY = "ignore_cidrs"
+    private const val KEY_MIGRATED = "ignore_cidrs_migrated_0522"
 
-    /** 默认忽略：两个爱快内网段（192.168.58.0/24、8.8.6.0/24）+ 通用私有段 + IPv6 本地段 */
+    /** 0.5.21 及更早版本预制过的两个爱快网段，0.5.22 起取消预制，升级时从用户已存列表里一并清掉 */
+    private val LEGACY_PRESET = listOf("192.168.58.0/24", "8.8.6.0/24")
+
+    /** 默认忽略：通用私有段 + 链路本地 + CGNAT + IPv6 本地段（不含任何厂商/项目专属网段） */
     val DEFAULTS = listOf(
-        "192.168.58.0/24",
-        "8.8.6.0/24",
         "192.168.0.0/16",
         "10.0.0.0/8",
         "172.16.0.0/12",
@@ -26,8 +28,23 @@ object IgnoreList {
 
     fun load(context: Context): List<String> {
         val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY, null) ?: return DEFAULTS
-        return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        val raw = prefs.getString(KEY, null)
+        if (raw == null) {
+            // 从未保存过：直接用新的默认值，并标记迁移已完成
+            if (!prefs.getBoolean(KEY_MIGRATED, false)) {
+                prefs.edit().putBoolean(KEY_MIGRATED, true).apply()
+            }
+            return DEFAULTS
+        }
+        val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (prefs.getBoolean(KEY_MIGRATED, false)) return list
+        // 一次性迁移：剔除历史预制项，其余用户自定义项原样保留
+        val cleaned = list.filter { it !in LEGACY_PRESET }
+        prefs.edit()
+            .putString(KEY, cleaned.joinToString("\n"))
+            .putBoolean(KEY_MIGRATED, true)
+            .apply()
+        return cleaned
     }
 
     fun save(context: Context, list: List<String>) {

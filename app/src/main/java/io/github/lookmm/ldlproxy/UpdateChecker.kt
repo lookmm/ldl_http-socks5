@@ -166,7 +166,7 @@ object UpdateChecker {
                 dst.delete()
                 onProgress?.invoke(0L, total)
                 if (viaProxy) {
-                    ProxyDownloader.fetchToFile(url, node, dst, MIN_APK, false, onProgress, total) { cancelRequested }
+                    ProxyDownloader.fetchToFile(url, node, dst, MIN_APK, false, onProgress, total, isCancelled = { cancelRequested })
                 } else {
                     directToFile(url, dst, total, onProgress)
                 }

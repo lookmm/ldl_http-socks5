@@ -183,6 +183,7 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
     var inSettings by remember { mutableStateOf(false) }
 
     var running by remember { mutableStateOf(ProxyVpnService.running) }
+    var connecting by remember { mutableStateOf(ProxyVpnService.connecting) }
     var error by remember { mutableStateOf(ProxyVpnService.lastError) }
     var node by remember { mutableStateOf(NodeConfig.load(context)) }
     var showPass by remember { mutableStateOf(false) }
@@ -240,6 +241,7 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
         while (true) {
             if (MainActivity.uiVisible) {
                 running = ProxyVpnService.running
+                connecting = ProxyVpnService.connecting
                 error = ProxyVpnService.lastError
                 durationMs = ProxyVpnService.connectedDurationMs()
                 val t = ProxyVpnService.traffic()
@@ -364,7 +366,11 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = if (running) "已连接" else "未连接",
+                        text = when {
+                            running -> "已连接"
+                            connecting -> "正在连接…"
+                            else -> "未连接"
+                        },
                         style = MaterialTheme.typography.headlineMedium,
                         modifier = Modifier.padding(top = 24.dp)
                     )
@@ -822,7 +828,7 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
                     Card(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Text(
-                                text = "点按钮即下载最新规则集（4 项），不是只检查版本",
+                                text = "点按钮先比对服务端是否变化，未变化直接复用本地；要强制重下用「强制全量」",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text(text = ruleSetInfo, style = MaterialTheme.typography.bodySmall)
@@ -869,13 +875,13 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
                                                 var err: String? = null
                                                 var done = 0
                                                 try {
-                                                    RuleSetUpdater.updateAllDetailed(context) { r ->
+                                                    RuleSetUpdater.updateAllDetailed(context, onProgress = { r ->
                                                         done++
                                                         Handler(Looper.getMainLooper()).post {
                                                             updateResults.add(r)
                                                             updateMsg = "进行中：已完成 " + done + "/4"
                                                         }
-                                                    }
+                                                    })
                                                 } catch (t: Throwable) {
                                                     err = t.message ?: t.javaClass.simpleName
                                                 }
@@ -899,6 +905,46 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
                                     }
                                 ) {
                                     Text(if (updating) "取消" else "开始下载更新")
+                                }
+                                if (!updating) {
+                                    TextButton(
+                                        onClick = {
+                                            updating = true
+                                            updateResults.clear()
+                                            updateMsg = "强制全量下载，共 4 项…"
+                                            Thread {
+                                                var err: String? = null
+                                                var done = 0
+                                                try {
+                                                    RuleSetUpdater.updateAllDetailed(context, { r ->
+                                                        done++
+                                                        Handler(Looper.getMainLooper()).post {
+                                                            updateResults.add(r)
+                                                            updateMsg = "进行中：已完成 " + done + "/4"
+                                                        }
+                                                    }, force = true)
+                                                } catch (t: Throwable) {
+                                                    err = t.message ?: t.javaClass.simpleName
+                                                }
+                                                Handler(Looper.getMainLooper()).post {
+                                                    updating = false
+                                                    val ok = updateResults.count { it.ok }
+                                                    val total = updateResults.size
+                                                    updateMsg = when {
+                                                        err != null -> "更新中断：" + err
+                                                        ok == 0 -> "全部失败，可切换通道后重试"
+                                                        ok < total -> "完成 " + ok + "/" + total + "，失败项看下方明细"
+                                                        else -> "强制全量完成，4 项全部成功"
+                                                    }
+                                                    ruleSetInfo = RuleSetUpdater.summary(context)
+                                                    if (ok > 0 && hint?.contains("需先点下面") == true) hint = null
+                                                    if (ProxyVpnService.running && ok > 0) onReload()
+                                                }
+                                            }.start()
+                                        }
+                                    ) {
+                                        Text("强制全量")
+                                    }
                                 }
                             }
                             if (updateMsg != null) {
@@ -972,7 +1018,7 @@ private fun App(onToggle: () -> Unit, onReload: () -> Unit, initialHint: String?
                         modifier = Modifier.padding(top = 16.dp)
                     )
                     Text(
-                        text = "爱快 LAN 段默认已加入，可自行增删；改动后重启连接生效",
+                        text = "只预制标准私有网段（192.168/10/172.16 等），具体 LAN 段请自行添加；改动后重启连接生效",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp)
                     )

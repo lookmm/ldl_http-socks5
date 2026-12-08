@@ -30,6 +30,8 @@ object RuleSetUpdater {
     private const val PREF = "rule_set_meta"
     private const val KEY_LAST_UPDATE = "last_update"
     private const val MAX_RULES = 200_000
+    /** 恶意/钓鱼清单复用窗口：该时间内不重复拉取 */
+    private const val MALWARE_TTL_MS = 6 * 60 * 60 * 1000L
 
     /** 单源连接超时（秒）——DNS/拒绝连接通常秒级失败，不需要等太久 */
     private const val CONNECT_TIMEOUT = 4
@@ -146,10 +148,15 @@ object RuleSetUpdater {
 
     /**
      * 逐项下载，每完成一项回调一次进度，便于页面边下边显示。必须在后台线程调用。
+     *
+     * force=false 时会带 If-None-Match / If-Modified-Since 做条件请求：服务端没变化回 304，
+     * 直接复用本地文件，不再整包重下；即使服务端不支持条件请求，落盘内容与本地一致也会保留原文件。
+     * force=true 时不带条件头，强制全量覆盖（页面「强制全量」按钮）。
      */
     fun updateAllDetailed(
         context: Context,
         onProgress: ((ItemResult) -> Unit)?,
+        force: Boolean = false,
     ): List<ItemResult> {
         cancelled = false
         running = true
@@ -178,11 +185,11 @@ object RuleSetUpdater {
             for (job in jobs) {
                 if (cancelled) break
                 val urls = (custom[job.key] ?: emptyList()) + job.builtin
-                emit(downloadOne(File(dir, job.name), job.key, job.label, urls, channel, node, true))
+                emit(downloadOne(context, File(dir, job.name), job.key, job.label, urls, channel, node, true, force))
             }
 
             if (!cancelled) {
-                emit(downloadMalware(context, custom, channel, node))
+                emit(downloadMalware(context, custom, channel, node, force))
             }
 
             dir.listFiles { f -> f.name.endsWith(".part") || f.name.endsWith(".tmp") }?.forEach { it.delete() }
@@ -199,6 +206,7 @@ object RuleSetUpdater {
     }
 
     private fun downloadOne(
+        context: Context,
         dst: File,
         key: String,
         label: String,
@@ -206,11 +214,19 @@ object RuleSetUpdater {
         channel: String,
         node: NodeConfig,
         checkSrs: Boolean,
+        force: Boolean,
     ): ItemResult {
         val start = System.currentTimeMillis()
         val deadline = start + ITEM_BUDGET * 1000L
         val tmp = File(dst.parentFile, dst.name + ".part")
         var lastErr = "无可用源"
+        // 本地已有可用副本时带条件请求头：服务端未变化回 304，直接复用，不再整包重下
+        val reusable = localUsable(dst, checkSrs)
+        val local = if (reusable) readMeta(context, key) else null
+        val cond: Map<String, String> = if (reusable && !force) buildMap {
+            local?.etag?.takeIf { it.isNotBlank() }?.let { put("If-None-Match", it) }
+            local?.lastModified?.takeIf { it.isNotBlank() }?.let { put("If-Modified-Since", it) }
+        } else emptyMap()
         for (a in plan(urls, channel, node)) {
             if (cancelled) return ItemResult(key, label, false, "已取消", via = "—")
             if (System.currentTimeMillis() > deadline) {
@@ -221,22 +237,38 @@ object RuleSetUpdater {
             var viaName = if (a.via == VIA_PROXY) "代理" else "直连"
             try {
                 tmp.delete()
-                val via = if (a.via == VIA_PROXY) {
-                    ProxyDownloader.fetchToFile(a.url, node, tmp, 200, checkSrs)
+                val remote: RemoteMeta? = if (a.via == VIA_PROXY) {
+                    ProxyDownloader.fetchToFile(a.url, node, tmp, 200, checkSrs, headers = cond)
+                    null
                 } else {
-                    directTo(tmp, a.url, checkSrs)
-                    "直连"
+                    directTo(tmp, a.url, checkSrs, cond)
                 }
-                viaName = via
+                val ms = System.currentTimeMillis() - t0
+                val host = a.url.substringAfter("://").substringBefore('/').removePrefix("www.")
+                val tag = if (a.via == VIA_PROXY) " · 代理" else ""
+                if (reusable && sameContent(dst, tmp)) {
+                    // 服务端不支持条件请求时走这里：内容一致就不覆盖，保留本地原文件
+                    tmp.delete()
+                    saveMeta(context, key, remote?.etag ?: local?.etag, remote?.lastModified ?: local?.lastModified)
+                    Log.i(TAG, "[$key] 内容未变，复用本地 ${a.url} ${ms}ms")
+                    return ItemResult(key, label, true, "${kb(dst.length())} · 内容未变 · 复用本地${tag}", dst.length(), ms, "复用")
+                }
                 if (!tmp.renameTo(dst)) {
                     dst.delete()
                     if (!tmp.renameTo(dst)) throw IllegalStateException("写入失败")
                 }
+                saveMeta(context, key, remote?.etag ?: local?.etag, remote?.lastModified ?: local?.lastModified)
+                Log.i(TAG, "[$key] 成功 $a.url ${ms}ms")
+                return ItemResult(
+                    key, label, true, "${kb(dst.length())} · ${ms}ms · $host$tag",
+                    dst.length(), ms, if (a.via == VIA_PROXY) "代理" else "直连"
+                )
+            } catch (n: NotModifiedException) {
+                // 304：远端与本地一致，直接复用，流量只花了一个响应头
                 val ms = System.currentTimeMillis() - t0
-                val host = a.url.substringAfter("://").substringBefore('/').removePrefix("www.")
-                Log.i(TAG, "[$key] 成功 $via ${a.url} ${ms}ms")
-                val tag = if (a.via == VIA_PROXY) " · 代理" else ""
-                return ItemResult(key, label, true, "${kb(dst.length())} · ${ms}ms · $host$tag", dst.length(), ms, via)
+                saveMeta(context, key, local?.etag, local?.lastModified)
+                Log.i(TAG, "[$key] 304 未修改，复用本地 ${a.url} ${ms}ms")
+                return ItemResult(key, label, true, "${kb(dst.length())} · 已是最新 · 复用本地（304）", dst.length(), ms, "复用")
             } catch (t: Throwable) {
                 lastErr = t.message ?: t.javaClass.simpleName
                 Log.w(TAG, "[$key] 源不可用 $viaName(${a.via}) ${a.url}: $lastErr")
@@ -246,14 +278,77 @@ object RuleSetUpdater {
         return ItemResult(key, label, false, "失败：$lastErr", elapsedMs = System.currentTimeMillis() - start)
     }
 
+    /** 本地副本是否可直接使用：存在、够大、SRS 文件校验通过。 */
+    private fun localUsable(f: File, checkSrs: Boolean): Boolean {
+        if (!f.isFile || f.length() < 200) return false
+        if (!checkSrs) return true
+        return try {
+            val head = ByteArray(3)
+            f.inputStream().use { it.read(head) }
+            head[0] == 'S'.code.toByte() && head[1] == 'R'.code.toByte() && head[2] == 'S'.code.toByte()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun sha256(f: File): ByteArray? = try {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { ins ->
+            val buf = ByteArray(32 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest()
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun sameContent(a: File, b: File): Boolean {
+        if (!a.isFile || a.length() != b.length()) return false
+        val ha = sha256(a) ?: return false
+        val hb = sha256(b) ?: return false
+        return ha.contentEquals(hb)
+    }
+
+    private class RemoteMeta(val etag: String, val lastModified: String)
+
+    private class LocalMeta(val etag: String, val lastModified: String)
+
+    private fun metaPrefs(context: Context) = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    private fun readMeta(context: Context, key: String): LocalMeta? {
+        val raw = metaPrefs(context).getString("meta_$key", null) ?: return null
+        val parts = raw.split("\n")
+        if (parts.size < 2) return null
+        return LocalMeta(parts[0], parts[1])
+    }
+
+    private fun saveMeta(context: Context, key: String, etag: String?, lastModified: String?) {
+        metaPrefs(context).edit()
+            .putString("meta_$key", (etag ?: "") + "\n" + (lastModified ?: ""))
+            .apply()
+    }
+
     private fun downloadMalware(
         context: Context,
         custom: Map<String, List<String>>,
         channel: String,
         node: NodeConfig,
+        force: Boolean,
     ): ItemResult {
         val label = "恶意/钓鱼清单"
         val start = System.currentTimeMillis()
+        // 6 小时内已经拉过的清单直接用本地副本，避免每次点更新都重复抓几 MB 文本
+        if (!force) {
+            val existed = malwareFile(context)
+            val age = System.currentTimeMillis() - existed.lastModified()
+            if (existed.isFile && existed.length() > 2000 && age >= 0 && age < MALWARE_TTL_MS) {
+                return ItemResult("malware", label, true, "${kb(existed.length())} · 已是最新 · 复用本地", existed.length(), 0, "复用")
+            }
+        }
         val extraCustom = custom.filterKeys { it != "geosite" && it != "geoip" && it != "ads" }.values.flatten()
         val urls = ((custom["malware"] ?: emptyList()) + extraCustom + MALWARE_URLS).distinct()
 
@@ -311,9 +406,17 @@ object RuleSetUpdater {
             val dst = malwareFile(context)
             val tmp = File(dst.parentFile, dst.name + ".tmp")
             tmp.writeText(lines.joinToString("\n"))
+            val ms = System.currentTimeMillis() - start
+            if (dst.isFile && sameContent(dst, tmp)) {
+                tmp.delete()
+                return ItemResult(
+                    "malware", label, true,
+                    "${lines.size} 条 · 内容未变 · 复用本地",
+                    dst.length(), ms, "复用"
+                )
+            }
             dst.delete()
             if (!tmp.renameTo(dst)) return ItemResult("malware", label, false, "失败：写入失败")
-            val ms = System.currentTimeMillis() - start
             return ItemResult(
                 "malware", label, true,
                 "${lines.size} 条 · ${kb(dst.length())} · ${ms}ms · ${okSources.get()} 个源",
@@ -379,10 +482,14 @@ object RuleSetUpdater {
         }
     }
 
-    private fun directTo(tmp: File, url: String, checkSrs: Boolean) {
+    private fun directTo(tmp: File, url: String, checkSrs: Boolean, cond: Map<String, String> = emptyMap()): RemoteMeta {
         val c = conn(url)
+        for ((k, v) in cond) {
+            if (v.isNotBlank()) c.setRequestProperty(k, v)
+        }
         try {
             val code = c.responseCode
+            if (code == 304) throw NotModifiedException()
             if (code != 200) throw IllegalStateException("HTTP $code")
             c.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it, 32 * 1024) } }
             if (tmp.length() < 200) throw IllegalStateException("内容异常(${tmp.length()}B)")
@@ -393,6 +500,10 @@ object RuleSetUpdater {
                     throw IllegalStateException("非 SRS 文件")
                 }
             }
+            return RemoteMeta(
+                c.getHeaderField("ETag") ?: "",
+                c.getHeaderField("Last-Modified") ?: "",
+            )
         } finally {
             c.disconnect()
         }

@@ -11,6 +11,9 @@ import java.util.Locale
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
+/** 服务端返回 304：本地副本仍然有效，调用方应复用已存在的文件。 */
+class NotModifiedException : java.io.IOException("HTTP 304 未修改")
+
 /**
  * 手写 HTTP CONNECT 隧道的下载器。
  *
@@ -39,7 +42,7 @@ object ProxyDownloader {
 
     private fun brief(t: Throwable): String = t.javaClass.simpleName + ":" + (t.message ?: "")
 
-    /** 下载 url 到 dst，成功后返回 "host · 通道说明"；失败抛异常。 */
+    /** 下载 url 到 dst，成功后返回 "host · 通道说明"；失败抛异常。headers 用于带条件请求头（If-None-Match / If-Modified-Since）。 */
     fun fetchToFile(
         url: String,
         node: NodeConfig,
@@ -49,12 +52,13 @@ object ProxyDownloader {
         onProgress: ((Long, Long) -> Unit)? = null,
         total: Long = -1L,
         isCancelled: () -> Boolean = { false },
+        headers: Map<String, String> = emptyMap(),
     ): String {
         var currentUrl = url
         var redirects = 0
         while (true) {
             if (isCancelled()) throw IllegalStateException("已取消")
-            val outcome = once(currentUrl, node, dst, onProgress, total, isCancelled)
+            val outcome = once(currentUrl, node, dst, onProgress, total, isCancelled, headers)
             if (outcome.redirect != null) {
                 if (redirects++ >= MAX_REDIRECT) throw IllegalStateException("重定向过多")
                 currentUrl = outcome.redirect!!
@@ -84,7 +88,7 @@ object ProxyDownloader {
             var currentUrl = url
             var redirects = 0
             while (true) {
-                val outcome = once(currentUrl, node, dst, null, -1L) { false }
+                val outcome = once(currentUrl, node, dst, null, -1L, isCancelled = { false })
                 if (outcome.redirect != null) {
                     if (redirects++ >= MAX_REDIRECT) throw IllegalStateException("重定向过多")
                     currentUrl = outcome.redirect!!
@@ -106,6 +110,7 @@ object ProxyDownloader {
         onProgress: ((Long, Long) -> Unit)?,
         total: Long,
         isCancelled: () -> Boolean,
+        headers: Map<String, String> = emptyMap(),
     ): Outcome {
         val u = java.net.URL(url)
         val https = u.protocol.equals("https", true)
@@ -149,8 +154,12 @@ object ProxyDownloader {
             } else base
 
             val path = if (u.file.isNullOrEmpty()) "/" else u.file
-            val req = "GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: LDLProxy/1.0\r\n" +
-                "Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+            val reqBuilder = StringBuilder("GET ").append(path).append(" HTTP/1.1\r\nHost: ").append(host)
+                .append("\r\nUser-Agent: LDLProxy/1.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")
+            for ((hk, hv) in headers) {
+                if (hv.isNotBlank()) reqBuilder.append(hk).append(": ").append(hv).append("\r\n")
+            }
+            val req = reqBuilder.append("\r\n").toString()
             val so = socket.getOutputStream()
             so.write(req.toByteArray())
             so.flush()
@@ -162,6 +171,7 @@ object ProxyDownloader {
                 val loc = headerOf(respHead, "location") ?: throw IllegalStateException("重定向缺 Location")
                 return Outcome(loc)
             }
+            if (status == 304) throw NotModifiedException()
             if (status != 200) throw IllegalStateException("HTTP $status")
 
             val declared = headerOf(respHead, "content-length")?.trim()?.toLongOrNull()
@@ -193,6 +203,12 @@ object ProxyDownloader {
         }
     }
 
+
+    /**
+     * 对外暴露的分层 TLS 建连，供 NodeProbe 在 https 代理上做认证探测复用同一套反射实现。
+     */
+    fun layeredSocket(base: Socket, host: String, port: Int): Socket =
+        layered(SSLSocketFactory.getDefault() as SSLSocketFactory, base, host, port)
 
     /**
      * android.jar 的 SSLSocketFactory 桩里没暴露 createSocket(Socket, String, int, boolean)

@@ -55,6 +55,11 @@ class ProxyVpnService : VpnService() {
         var lastError: String? = null
             private set
 
+        /** 正在做节点认证探测（内核尚未启动），UI 用来显示"正在验证节点"。 */
+        @Volatile
+        var connecting: Boolean = false
+            private set
+
         /** 本次连接建立时间戳（毫秒），未连接为 0。 */
         @Volatile
         var connectedAtMs: Long = 0L
@@ -161,7 +166,7 @@ class ProxyVpnService : VpnService() {
             }
             else -> {
                 startAsForeground()
-                startCore()
+                startCoreChecked()
             }
         }
         return START_STICKY
@@ -174,6 +179,42 @@ class ProxyVpnService : VpnService() {
             0
         }
         ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(), type)
+    }
+
+    /**
+     * 启动内核前先验证节点真的可用（认证握手 + 一次 CONNECT）。
+     * 密码错/节点挂掉时直接判失败并给出原因，不再出现"显示已连接、实际全部走直连"的假成功。
+     * 探测放到后台线程，结果回主线程再启动内核（内核初始化依赖主线程 Looper）。
+     */
+    private fun startCoreChecked() {
+        if (coreStarted || connecting) return
+        val nodeConfig = NodeConfig.load(this)
+        if (!nodeConfig.isConfigured()) {
+            lastError = "未配置代理节点，请先填写节点地址与端口"
+            running = false
+            Log.e(TAG, lastError!!)
+            updateNotification()
+            return
+        }
+        connecting = true
+        lastError = null
+        updateNotification()
+        Thread {
+            val err = NodeProbe.check(nodeConfig)
+            notifHandler.post {
+                connecting = false
+                if (err != null) {
+                    lastError = err
+                    running = false
+                    Log.e(TAG, "节点校验失败：$err")
+                    updateNotification()
+                    // 失败就结束本次启动，避免留下"前台通知在、内核没起"的中间态
+                    notifHandler.postDelayed({ stopSelf() }, 1200L)
+                } else {
+                    startCore()
+                }
+            }
+        }.start()
     }
 
     private fun startCore() {
@@ -228,6 +269,7 @@ class ProxyVpnService : VpnService() {
 
     private fun stopCore() {
         running = false
+        connecting = false
         coreStarted = false
         connectedAtMs = 0L
         notifHandler.removeCallbacks(notifTicker)
@@ -522,11 +564,13 @@ class ProxyVpnService : VpnService() {
         )
         val title = when {
             running -> "已连接 · ${nodeName}"
+            connecting -> "正在验证节点…"
             lastError != null -> "启动失败"
             else -> "未连接"
         }
         val text = when {
             running -> notifText()
+            connecting -> "正在检查代理认证与出网能力"
             lastError != null -> lastError ?: ""
             else -> "点击打开"
         }

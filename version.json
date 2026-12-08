@@ -1,10 +1,10 @@
 {
-  "versionCode": 25,
-  "versionName": "0.5.21",
-  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.21/LDLProxy-0.5.21-debug.apk",
-  "md5": "b5b7166ea02798f7b8d5a983618c7260",
-  "size": 28764681,
-  "notes": "0.5.21 更新内容\n- 修正发布包标识：此前 v0.5.20 的 Release APK 实际仍是旧 applicationId，与仓库源码不一致；本版以 io.github.lookmm.ldlproxy 重新编译发布\n- 包名与源码、文档、签名配置完全统一，安装后不再出现两套包名并存\n- 签名沿用固定 release keystore（SHA-256 5DD4:9849:…:7E55:1C56），已装用户可覆盖升级",
+  "versionCode": 26,
+  "versionName": "0.5.22",
+  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.22/LDLProxy-0.5.22-debug.apk",
+  "md5": "8a9460ff60b123cd1aa29554f8aafeeb",
+  "size": 28775121,
+  "notes": "0.5.22 更新内容\n- 规则集更新改为条件请求：服务端未变化返回 304 直接复用本地文件，不再每次全量下载\n- 服务端不支持条件请求时按内容哈希比对，一致则保留原文件；恶意/钓鱼清单 6 小时内复用本地\n- 规则页新增「强制全量」按钮，需要时仍可强制重新下载\n- 连接前先做节点认证校验：密码错误、节点无响应、节点无法出网直接报错，不再出现假连接\n- 取消 192.168.58.0/24、8.8.6.0/24 两个预制忽略网段，默认只保留标准私有段",
   "minSdk": 24,
-  "publishedAt": "2026-12-08T02:50:00Z"
+  "publishedAt": "2026-12-08T03:41:00Z"
 }
