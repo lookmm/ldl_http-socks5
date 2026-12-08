@@ -12,7 +12,7 @@ object IgnoreList {
     private const val KEY = "ignore_cidrs"
     private const val KEY_MIGRATED = "ignore_cidrs_migrated_0522"
 
-    /** 0.5.21 及更早版本预制过的两个爱快网段，0.5.22 起取消预制，升级时从用户已存列表里一并清掉 */
+    /** 0.5.21 及更早版本预制过的两个内网段，0.5.22 起取消预制，升级时从用户已存列表里一并清掉 */
     private val LEGACY_PRESET = listOf("192.168.58.0/24", "8.8.6.0/24")
 
     /** 默认忽略：通用私有段 + 链路本地 + CGNAT + IPv6 本地段（不含任何厂商/项目专属网段） */
