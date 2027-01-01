@@ -39,9 +39,15 @@ object ProxyConfig {
         adsBlock: Boolean = false,
         malwareBlock: Boolean = false,
         ignoreDomains: List<String> = emptyList(),
-        cap: IpCapability.Cap = IpCapability.IPV4_ONLY
+        cap: IpCapability.Cap = IpCapability.IPV4_ONLY,
+        dialHost: String? = null,
     ): String {
         val root = JSONObject()
+        // 节点主机名规范化；域名在 App 侧已解析成功时优先用 IP 字面量交给内核，
+        // 避免内核解析节点域名时被 dns-proxy 接走形成"解析域名要先连代理"的死循环。
+        val nodeHost = NodeResolver.normalizeHost(node.host)
+        val nodeDomain = nodeHost.takeIf { it.isNotEmpty() && !NodeResolver.isIpLiteral(it) }
+        val outboundServer = dialHost?.trim()?.takeIf { it.isNotEmpty() } ?: node.host
         val hasRuleSet = !ruleSetDir.isNullOrBlank()
         // 广告拦截级：开关打开且规则集文件真实存在才启用，缺失自动降级
         val hasAds = adsBlock && hasRuleSet &&
@@ -81,6 +87,13 @@ object ProxyConfig {
                 })
             })
             put("rules", JSONArray().apply {
+                // 节点自身域名固定走本地 DNS（即使内核仍需解析节点域名，也绝不绕经代理）
+                if (nodeDomain != null) {
+                    put(JSONObject().apply {
+                        put("domain", JSONArray().put(nodeDomain))
+                        put("server", "dns-local")
+                    })
+                }
                 // 国内域名（含 .cn）走本地 DNS
                 if (hasRuleSet) {
                     put(JSONObject().apply {
@@ -137,7 +150,7 @@ object ProxyConfig {
             put(JSONObject().apply {
                 put("type", if (node.type == "socks") "socks" else "http")
                 put("tag", "proxy")
-                put("server", node.host)
+                put("server", outboundServer)
                 put("server_port", node.port)
                 put("domain_resolver", "dns-local")
                 if (node.user.isNotBlank()) put("username", node.user)

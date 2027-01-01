@@ -4,6 +4,7 @@ import android.util.Log
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Base64
@@ -120,10 +121,28 @@ object ProxyDownloader {
         val port = if (u.port > 0) u.port else if (https) 443 else 80
         var raw: Socket? = null
         try {
-            raw = Socket()
-            current = raw
-            raw.connect(InetSocketAddress(node.host, node.port), 6000)
-            raw.soTimeout = 15000
+            // 解析节点地址（系统 DNS 失败时回退公共 DNS），逐个地址尝试
+            val addrs = NodeResolver.resolve(node.host, 3000)
+                .sortedBy { if (it is Inet4Address) 0 else 1 }
+                .take(3)
+            if (addrs.isEmpty()) throw IllegalStateException("节点域名解析失败：${node.host}")
+            var lastError: Throwable? = null
+            var connected: Socket? = null
+            for (addr in addrs) {
+                val candidate = Socket()
+                try {
+                    candidate.connect(InetSocketAddress(addr, node.port), 6000)
+                    connected = candidate
+                    break
+                } catch (t: Throwable) {
+                    lastError = t
+                    runCatching { candidate.close() }
+                }
+            }
+            val sock: Socket = connected ?: throw (lastError ?: IllegalStateException("无法连接节点"))
+            raw = sock
+            current = sock
+            sock.soTimeout = 15000
 
             val auth = StringBuilder("CONNECT ").append(host).append(':').append(port)
                 .append(" HTTP/1.1\r\nHost: ").append(host).append(':').append(port)
@@ -135,11 +154,11 @@ object ProxyDownloader {
             }
             auth.append("Proxy-Connection: keep-alive\r\n\r\n")
 
-            val out = raw.getOutputStream()
+            val out = sock.getOutputStream()
             out.write(auth.toString().toByteArray())
             out.flush()
 
-            val tunnelIn = BufferedInputStream(raw.getInputStream())
+            val tunnelIn = BufferedInputStream(sock.getInputStream())
             val head = readHead(tunnelIn)
             val code = statusOf(head) ?: throw IllegalStateException("隧道无响应")
             if (code != 200) {
@@ -147,7 +166,7 @@ object ProxyDownloader {
                 throw IllegalStateException("隧道建立失败($code)")
             }
 
-            val base = raw ?: throw IllegalStateException("隧道未建立")
+            val base = sock
             val socket: Socket = if (https) {
                 val ssl = layered(SSLSocketFactory.getDefault() as SSLSocketFactory, base, host, port)
                 ssl.soTimeout = 15000

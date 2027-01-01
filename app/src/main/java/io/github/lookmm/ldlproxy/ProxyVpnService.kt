@@ -81,6 +81,9 @@ class ProxyVpnService : VpnService() {
 
     @Volatile private var ruleSetDir: String? = null
     private var server: CommandServer? = null
+    /** NodeProbe 解析/连通成功后得到的节点域名 → IP，供内核出站直接使用。 */
+    @Volatile private var resolvedNodeHost: String = ""
+    @Volatile private var resolvedDialHost: String = ""
 
     // 前台通知每 15 秒刷新一次时长/流量，避免高频刷新耗电
     private val notifHandler = Handler(Looper.getMainLooper())
@@ -200,17 +203,19 @@ class ProxyVpnService : VpnService() {
         lastError = null
         updateNotification()
         Thread {
-            val err = NodeProbe.check(nodeConfig)
+            val probe = NodeProbe.check(nodeConfig)
             notifHandler.post {
                 connecting = false
-                if (err != null) {
-                    lastError = err
+                if (probe.error != null) {
+                    lastError = probe.error
                     running = false
-                    Log.e(TAG, "节点校验失败：$err")
+                    Log.e(TAG, "节点校验失败：${probe.error}")
                     updateNotification()
                     // 失败就结束本次启动，避免留下"前台通知在、内核没起"的中间态
                     notifHandler.postDelayed({ stopSelf() }, 1200L)
                 } else {
+                    resolvedNodeHost = nodeConfig.host
+                    resolvedDialHost = probe.dialHost.orEmpty()
                     startCore()
                 }
             }
@@ -236,6 +241,11 @@ class ProxyVpnService : VpnService() {
             srv.start()
             val override = OverrideOptions()
             override.setAutoRedirect(false)
+            // 节点是域名时使用 NodeProbe 实际连通的 IP；重载时回落到最近一次解析缓存。
+            val dialHost = when {
+                resolvedNodeHost == nodeConfig.host && resolvedDialHost.isNotBlank() -> resolvedDialHost
+                else -> NodeResolver.cachedDialHost(nodeConfig.host)
+            }
             srv.startOrReloadService(
                 ProxyConfig.build(
                     nodeConfig,
@@ -244,7 +254,8 @@ class ProxyVpnService : VpnService() {
                     RulePrefs.adsBlock(this@ProxyVpnService),
                     malwareBlock = RulePrefs.malwareBlock(this@ProxyVpnService),
                     ignoreDomains = IgnoreList.loadDomains(this@ProxyVpnService),
-                    cap = cap
+                    cap = cap,
+                    dialHost = dialHost,
                 ),
                 override,
             )
@@ -272,6 +283,8 @@ class ProxyVpnService : VpnService() {
         connecting = false
         coreStarted = false
         connectedAtMs = 0L
+        resolvedNodeHost = ""
+        resolvedDialHost = ""
         notifHandler.removeCallbacks(notifTicker)
         runCatching { server?.closeService() }
         runCatching { server?.close() }

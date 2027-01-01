@@ -1,10 +1,10 @@
 {
-  "versionCode": 27,
-  "versionName": "0.5.23",
-  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.23/LDLProxy-0.5.23-debug.apk",
-  "md5": "8731566a24a6b411d1898d5897a35a2e",
-  "size": 28775777,
-  "notes": "0.5.23 更新内容\n- 「强制全量」改为真正的全量：四项规则全部重新下载并覆盖本地文件，不再显示「内容未变 · 复用本地」\n- 强制全量结果明细标注「已重新下载」，与普通更新的复用行为明确区分\n- 普通更新行为不变：带条件请求，304 或内容一致时复用本地文件",
+  "versionCode": 28,
+  "versionName": "0.5.24",
+  "url": "https://github.com/lookmm/ldl_http-socks5/releases/download/v0.5.24/LDLProxy-0.5.24-debug.apk",
+  "md5": "f0a88ae8e413265cb8f6ec9b2a2f643c",
+  "size": 28784909,
+  "notes": "0.5.24 更新内容\n- 修复节点地址填域名时可能无法连接、填 IP 正常的问题\n- 连接前先在 App 内解析节点域名：系统 DNS 失败时自动回退到 223.5.5.5 / 119.29.29.29，探测成功后把实际连通的 IP 交给内核出站\n- 内核 DNS 新增「节点域名 → 本地 DNS」规则，避免「解析代理域名要先连代理」的循环；多地址逐个重试；TLS 的 SNI 仍保留原域名",
   "minSdk": 24,
-  "publishedAt": "2026-12-08T05:05:00Z"
+  "publishedAt": "2027-01-01T20:57:00Z"
 }

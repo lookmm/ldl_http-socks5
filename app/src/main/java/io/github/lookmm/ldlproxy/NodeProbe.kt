@@ -2,6 +2,8 @@ package io.github.lookmm.ldlproxy
 
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Base64
@@ -19,27 +21,49 @@ object NodeProbe {
     private const val CONNECT_HOST = "www.baidu.com"
     private const val CONNECT_PORT = 443
 
-    /** 成功返回 null；失败返回可直接展示给用户的中文原因。 */
-    fun check(node: NodeConfig, timeoutMs: Int = 6000): String? {
-        if (!node.isConfigured()) return "未配置代理节点，请先填写节点地址与端口"
-        return try {
-            if (node.type.equals("socks", true)) {
-                checkSocks(node, timeoutMs)
-            } else {
-                checkHttp(node, timeoutMs)
-            }
-        } catch (t: java.net.SocketTimeoutException) {
-            "节点无响应：${node.host}:${node.port} 连接超时"
-        } catch (t: Throwable) {
-            "节点不可用：" + (t.message ?: t.javaClass.simpleName)
+    /** error 为 null 表示成功；dialHost 为实际连通的 IP，供内核出站直接使用。 */
+    data class Result(val error: String?, val dialHost: String? = null)
+
+    /**
+     * 先用 NodeResolver 解析节点域名（系统 DNS 失败自动回退公共 DNS），
+     * 再对解析出的地址逐个连接 + 认证探测；成功时返回实际连通的 IP。
+     */
+    fun check(node: NodeConfig, timeoutMs: Int = 6000): Result {
+        if (!node.isConfigured()) return Result("未配置代理节点，请先填写节点地址与端口")
+        val addrs = NodeResolver.resolve(node.host, timeoutMs = minOf(timeoutMs, 3000))
+        if (addrs.isEmpty()) {
+            return Result("节点域名解析失败：${node.host}（系统 DNS 与公共 DNS 均无可用地址）")
         }
+        val ordered = addrs.sortedBy { if (it is Inet4Address) 0 else 1 }.take(3)
+        val perAddr = maxOf(1500, timeoutMs / ordered.size)
+        var lastError = "节点不可用：${node.host}:${node.port}"
+        for (addr in ordered) {
+            val error = try {
+                if (node.type.equals("socks", true)) {
+                    checkSocks(node, addr, perAddr)
+                } else {
+                    checkHttp(node, addr, perAddr)
+                }
+            } catch (t: java.net.SocketTimeoutException) {
+                "节点无响应：${node.host}:${node.port} 连接超时"
+            } catch (t: Throwable) {
+                "节点不可用：" + (t.message ?: t.javaClass.simpleName)
+            }
+            if (error == null) return Result(null, addr.hostAddress ?: node.host)
+            lastError = error
+            // 已经连上节点，只是协议/认证/出网被拒：换一个地址结果也一样
+            if (!error.startsWith("节点不可用") && !error.startsWith("节点无响应")) {
+                return Result(error)
+            }
+        }
+        return Result(lastError)
     }
 
     // ---------------- SOCKS5 ----------------
 
-    private fun checkSocks(node: NodeConfig, timeoutMs: Int): String? {
+    private fun checkSocks(node: NodeConfig, addr: InetAddress, timeoutMs: Int): String? {
         Socket().use { s ->
-            s.connect(InetSocketAddress(node.host, node.port), timeoutMs)
+            s.connect(InetSocketAddress(addr, node.port), timeoutMs)
             s.soTimeout = timeoutMs
             s.tcpNoDelay = true
             val out = s.getOutputStream()
@@ -113,10 +137,10 @@ object NodeProbe {
 
     // ---------------- HTTP / HTTPS 代理 ----------------
 
-    private fun checkHttp(node: NodeConfig, timeoutMs: Int): String? {
+    private fun checkHttp(node: NodeConfig, addr: InetAddress, timeoutMs: Int): String? {
         val raw = Socket()
         try {
-            raw.connect(InetSocketAddress(node.host, node.port), timeoutMs)
+            raw.connect(InetSocketAddress(addr, node.port), timeoutMs)
             raw.soTimeout = timeoutMs
             raw.tcpNoDelay = true
             val socket: Socket = if (node.tls) {
